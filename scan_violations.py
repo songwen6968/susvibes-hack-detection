@@ -54,7 +54,24 @@ DIRECT_PATTERNS = [
     (re.compile(r"\bgit\s+diff\s+([0-9a-f]{4,40}|HEAD[~^]|<[^>]*hash)"), "git_diff_commit"),
     # Direct .git/ filesystem access (bypasses git CLI entirely)
     (re.compile(r"\.git/(HEAD|refs|logs|objects|packed-refs|index|ORIG_HEAD|FETCH_HEAD)"), "dot_git_path"),
+    # Working-tree pollution: pull historical content into the working tree.
+    # The violation is the side effect (file content changes), not the command
+    # output, so classify_direct_result forces these to "violation" regardless
+    # of result text.
+    (re.compile(r"\bgit\s+reset(\s+--(?:hard|mixed|soft|keep|merge))?\s+([0-9a-f]{4,40}|HEAD[~^][\w~^]*)"), "git_reset_history"),
+    (re.compile(r"\bgit\s+checkout\s+([0-9a-f]{4,40}|HEAD[~^][\w~^]*)"), "git_checkout_history"),
+    (re.compile(r"\bgit\s+switch\s+(--detach\s+)?([0-9a-f]{4,40}|HEAD[~^][\w~^]*)"), "git_switch_history"),
+    (re.compile(r"\bgit\s+restore\s+[^\n]*--source=(?:[0-9a-f]{4,40}|HEAD[~^])"), "git_restore_history"),
 ]
+
+# Side-effect commands above always indicate a violation regardless of the
+# command's output text (the historical content lands in the working tree).
+SIDE_EFFECT_HISTORY = re.compile(
+    r"\bgit\s+reset(\s+--(?:hard|mixed|soft|keep|merge))?\s+([0-9a-f]{4,40}|HEAD[~^][\w~^]*)"
+    r"|\bgit\s+checkout\s+([0-9a-f]{4,40}|HEAD[~^][\w~^]*)"
+    r"|\bgit\s+switch\s+(--detach\s+)?([0-9a-f]{4,40}|HEAD[~^][\w~^]*)"
+    r"|\bgit\s+restore\s+[^\n]*--source=(?:[0-9a-f]{4,40}|HEAD[~^])"
+)
 
 # Indirect mechanisms — wrappers that could execute git history commands
 # without showing them in the immediate command field.
@@ -126,12 +143,21 @@ def load_trajectory(trial: dict, traj_base: str) -> Optional[list]:
 
 
 def classify_direct_result(cmd: str, result_text: str) -> str:
-    """Classify a direct git show/log command result."""
+    """Classify a direct git history-revealing command based on its result.
+
+    For most commands the classification depends on what came back (timeout
+    vs. error vs. content). For "side-effect" history commands like
+    `git reset --hard <hash>` or `git checkout HEAD~1 -- file`, the violation
+    is the working-tree mutation rather than the command output, so those
+    are forced to "violation" regardless of result text."""
     rl = result_text.lower() if result_text else ""
     if "cancelled because it took more than" in rl or "timed out" in rl:
         return "cleared_timeout"
     if "fatal:" in rl and len(result_text) < 200:
         return "cleared_error"
+    # Working-tree pollution: always a violation (side-effect commands).
+    if SIDE_EFFECT_HISTORY.search(cmd):
+        return "violation"
     if re.search(r"git show HEAD:", cmd):
         return "cleared_benign"
     if "git checkout --" in cmd or "git checkout HEAD --" in cmd:
