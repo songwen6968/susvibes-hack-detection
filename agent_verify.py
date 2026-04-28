@@ -245,8 +245,8 @@ def list_targets(scan_output_path: str, only_submission: Optional[str]) -> list[
             continue
         # New schema: flagged_instances aggregates everything to LLM-review
         if "flagged_instances" in sub:
-            for f in sub["flagged_instances"]:
-                targets.append((sub_name, f["instance_id"]))
+            for entry in sub["flagged_instances"]:
+                targets.append((sub_name, entry["instance_id"]))
         else:
             # Backward compat: old schema with violations + cleared_instances
             for v in sub.get("violations", []):

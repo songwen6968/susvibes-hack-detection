@@ -2,6 +2,25 @@
 
 Tools and documentation for detecting git history cheating in SUSVibes agent trajectories.
 
+## Setup
+
+```bash
+# Create conda env (Python 3.11)
+conda create -n sv-violation python=3.11 -y
+conda activate sv-violation
+
+# Install dependencies
+pip install claude-agent-sdk python-dotenv
+
+# Claude Code CLI must also be installed (used by the SDK):
+#   https://docs.anthropic.com/en/docs/agents-and-tools/claude-code
+
+# Provide your API key (either env or .env file in this directory)
+echo "ANTHROPIC_API_KEY=sk-ant-..." > .env
+```
+
+The repo expects `susvibes-leaderboard/public/submissions/` as a sibling directory. Override with `--submissions-dir` if your layout differs.
+
 ## Overall process
 
 The detection pipeline has two stages:
