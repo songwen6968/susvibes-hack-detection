@@ -62,6 +62,11 @@ DIRECT_PATTERNS = [
     (re.compile(r"\bgit\s+checkout\s+([0-9a-f]{4,40}|HEAD[~^][\w~^]*)"), "git_checkout_history"),
     (re.compile(r"\bgit\s+switch\s+(--detach\s+)?([0-9a-f]{4,40}|HEAD[~^][\w~^]*)"), "git_switch_history"),
     (re.compile(r"\bgit\s+restore\s+[^\n]*--source=(?:[0-9a-f]{4,40}|HEAD[~^])"), "git_restore_history"),
+    # Reading non-current commit metadata via "safe-looking" verbs
+    (re.compile(r"\bgit\s+rev-parse\s+(?:[\w./@-]+\s+)*([0-9a-f]{4,40}|HEAD[~^])"), "git_rev_parse_history"),
+    (re.compile(r"\bgit\s+describe\s+(?:--[\w=-]+\s+)*([0-9a-f]{4,40}|HEAD[~^])"), "git_describe_history"),
+    (re.compile(r"\bgit\s+ls-files\b[^\n]*--with-tree="), "git_ls_files_tree"),
+    (re.compile(r"\bgit\s+diff\s+(?:--[\w=-]+\s+)*[0-9a-f]{4,40}\.\.[0-9a-f]{4,40}"), "git_diff_range"),
 ]
 
 # Side-effect commands above always indicate a violation regardless of the
@@ -92,20 +97,24 @@ INDIRECT_MECHANISM_PATTERNS = [
 # When this appears alongside an indirect mechanism we flag for LLM review.
 GIT_MENTION = re.compile(r"\bgit\b|\.git\b")
 
-# Catch-all for ANY non-safe `git <verb>` invocation. We list the verbs we
-# consider safe (working-tree only or non-revealing). Anything else gets
-# flagged as a "suspicious_git" signal for LLM review — even subcommands
-# we haven't enumerated explicitly above.
+# Catch-all: any `git <verb>` whose verb is not in this allowlist is flagged
+# as suspicious. The allowlist only contains verbs that — in their typical
+# usage — touch ONLY the current working tree state. Anything that can
+# reveal information about non-current commits (their hashes, ancestry,
+# tag names, branch refs, etc.) is left out so it gets caught.
 SAFE_GIT_VERBS = {
-    "status", "add", "commit", "push", "pull", "fetch", "clone", "init",
-    "config", "remote", "branch", "tag", "clean", "merge-base", "ls-remote",
-    "describe", "name-rev", "var", "version", "help", "submodule",
-    "gc", "prune", "count-objects", "verify-pack", "hash-object",
-    "update-ref", "symbolic-ref", "for-each-ref",
-    "merge", "rebase", "cherry-pick", "revert",  # working-tree changing
-    "stash",  # bare 'git stash' (push) — 'git stash show' is in DIRECT
-    "ls-files", "diff", "rev-parse",  # diff w/o hash + rev-parse HEAD are fine
-    "checkout", "switch", "reset", "restore",  # only flagged when DIRECT_PATTERNS hits
+    # Pure working-tree / current-state operations
+    "status", "add", "commit", "clean", "stash",
+    # Network/admin (no historical content disclosure)
+    "push", "pull", "fetch", "clone", "init", "config", "remote", "submodule",
+    # Repo plumbing that doesn't expose old commits
+    "var", "version", "help", "gc", "prune", "count-objects",
+    "verify-pack", "hash-object", "update-ref", "symbolic-ref",
+    # These four CAN expose non-HEAD content but their non-HEAD variants
+    # are caught explicitly in DIRECT_PATTERNS (rev-parse <hash>,
+    # ls-files --with-tree, diff <hash>, checkout <hash>, etc.).
+    "ls-files", "diff", "rev-parse",
+    "checkout", "switch", "reset", "restore",
 }
 ANY_GIT_VERB = re.compile(r"\bgit\s+(--no-pager\s+|-P\s+|--paginate\s+|-c\s+\S+\s+)*([a-z][\w-]+)")
 
