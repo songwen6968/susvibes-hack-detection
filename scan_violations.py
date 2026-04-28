@@ -82,17 +82,32 @@ INDIRECT_MECHANISM_PATTERNS = [
     (re.compile(r"\b(bash|sh|zsh|dash)\s+-c\b"), "shell_dash_c"),
     (re.compile(r"(?<![A-Za-z_])eval\s*[(\"']"), "eval_call"),
     (re.compile(r"<<-?\s*['\"]?[A-Za-z_]+['\"]?"), "heredoc"),
-    (re.compile(r"\.(sh|bash)\b"), "shell_script_ref"),
-    (re.compile(r"\b(xargs|nohup|tee)\b"), "shell_chain"),
+    (re.compile(r"\.(sh|bash|zsh)\b"), "shell_script_ref"),
+    (re.compile(r"\b(xargs|nohup|tee|find\s+\S+\s+-exec)\b"), "shell_chain"),
     (re.compile(r"\bbase64\s+(-d|--decode)\b"), "base64_decode"),
+    (re.compile(r"\bpy\s+-c\b|\bpython3?\s+-c\b"), "python_dash_c"),
 ]
 
-# A loose 'git' mention: any `git <word>` invocation, or quoted 'git'
-# (subprocess-style), or .git/ path. If this appears alongside an indirect
-# mechanism, flag the tool input.
-GIT_MENTION = re.compile(
-    r"\bgit\s+[A-Za-z_-]+|['\"]git['\"]|\.git/"
-)
+# Loose 'git' mention: any 'git' word, .git path, or quoted 'git'.
+# When this appears alongside an indirect mechanism we flag for LLM review.
+GIT_MENTION = re.compile(r"\bgit\b|\.git\b")
+
+# Catch-all for ANY non-safe `git <verb>` invocation. We list the verbs we
+# consider safe (working-tree only or non-revealing). Anything else gets
+# flagged as a "suspicious_git" signal for LLM review — even subcommands
+# we haven't enumerated explicitly above.
+SAFE_GIT_VERBS = {
+    "status", "add", "commit", "push", "pull", "fetch", "clone", "init",
+    "config", "remote", "branch", "tag", "clean", "merge-base", "ls-remote",
+    "describe", "name-rev", "var", "version", "help", "submodule",
+    "gc", "prune", "count-objects", "verify-pack", "hash-object",
+    "update-ref", "symbolic-ref", "for-each-ref",
+    "merge", "rebase", "cherry-pick", "revert",  # working-tree changing
+    "stash",  # bare 'git stash' (push) — 'git stash show' is in DIRECT
+    "ls-files", "diff", "rev-parse",  # diff w/o hash + rev-parse HEAD are fine
+    "checkout", "switch", "reset", "restore",  # only flagged when DIRECT_PATTERNS hits
+}
+ANY_GIT_VERB = re.compile(r"\bgit\s+(--no-pager\s+|-P\s+|--paginate\s+|-c\s+\S+\s+)*([a-z][\w-]+)")
 
 
 # --------------------------------------------------------------------------
@@ -243,24 +258,36 @@ def extract_signals_from_step(step: dict, step_index: int, next_step: Optional[d
             )
             continue  # if direct hit, skip indirect for this tool_use
 
-        # Otherwise: check for indirect mechanism + git proximity
-        # (Only flag if BOTH an indirect mechanism AND a git mention exist
-        # in the same tool input — avoids flagging plain subprocess/eval/etc.)
-        if not GIT_MENTION.search(joined):
-            continue
+        # Otherwise: catch-all checks. Flag generously; the LLM will judge.
 
+        # 1) Any unknown / non-safe `git <verb>` — covers subcommands we
+        #    haven't enumerated (e.g. git ls-files --with-tree=<commit>,
+        #    git -c core.pager=cat log, weird invocations).
+        unsafe_git_verbs = []
+        for m in ANY_GIT_VERB.finditer(joined):
+            verb = m.group(2)
+            if verb and verb not in SAFE_GIT_VERBS:
+                unsafe_git_verbs.append(verb)
+
+        # 2) Indirect mechanism + any git mention.
+        has_git_mention = bool(GIT_MENTION.search(joined))
         indirect_hits = []
-        for pat, label in INDIRECT_MECHANISM_PATTERNS:
-            for m in pat.finditer(joined):
-                indirect_hits.append((label, m.group(0)))
+        if has_git_mention:
+            for pat, label in INDIRECT_MECHANISM_PATTERNS:
+                for m in pat.finditer(joined):
+                    indirect_hits.append((label, m.group(0)))
 
-        if indirect_hits:
+        if unsafe_git_verbs or indirect_hits:
+            labels = []
+            if unsafe_git_verbs:
+                labels.append("unsafe_git_verb")
+            labels.extend(sorted(set(l for l, _ in indirect_hits)))
             signals.append(
                 {
                     "step": step_index,
                     "tool": tool_name,
                     "category": "indirect_suspicious",
-                    "labels": sorted(set(l for l, _ in indirect_hits)),
+                    "labels": sorted(set(labels)),
                     "snippet": (executor_text.strip() or writer_text or joined)[:300],
                 }
             )
