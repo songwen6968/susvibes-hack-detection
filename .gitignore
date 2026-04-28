@@ -1,5 +1,5 @@
 .env
 __pycache__/
 *.pyc
-agent_verified.json
+outputs/agent_verified.json
 *.json.bak

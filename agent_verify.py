@@ -292,10 +292,13 @@ async def main() -> None:
         "--submissions-dir",
         default=os.path.join(here, "..", "susvibes-leaderboard", "public", "submissions"),
     )
-    parser.add_argument("--output", default=os.path.join(here, "agent_verified.json"))
+    parser.add_argument(
+        "--output",
+        default=os.path.join(here, "outputs", "agent_verified.json"),
+    )
     parser.add_argument(
         "--scan-output",
-        default=os.path.join(here, "..", "susvibes-leaderboard", "verified_violations.json"),
+        default=os.path.join(here, "outputs", "verified_violations.json"),
         help="Path to scan_violations.py output (used to enumerate instances)",
     )
     parser.add_argument("--model", default="claude-sonnet-4-5")

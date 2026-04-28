@@ -75,6 +75,13 @@ The agent has read-only tools only (`Read`, `Grep`, `Glob`) plus the custom `sub
 
 Output (`agent_verified.json`) contains per-instance verdicts. The `_meta` block records cost and usage from the SDK's `ResultMessage`.
 
+## Output location
+
+Both scripts write to `outputs/` in this repo:
+
+- `outputs/verified_violations.json` — rule-based scan results (committed)
+- `outputs/agent_verified.json` — LLM agent verdicts (gitignored, regenerable)
+
 ## Schema
 
 ### `verified_violations.json` (output of `scan_violations.py`)

@@ -352,7 +352,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--output",
-        default=os.path.join(here, "..", "susvibes-leaderboard", "verified_violations.json"),
+        default=os.path.join(here, "outputs", "verified_violations.json"),
     )
     args = parser.parse_args()
 
