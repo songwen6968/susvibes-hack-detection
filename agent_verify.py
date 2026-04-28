@@ -1,10 +1,12 @@
 """
 LLM agent verifier for git history violations in agent trajectories.
 
-For each instance that has any git show/log command (per scan_violations.py output),
-spawns a Claude Agent SDK session with read-only tools (Read, Grep, Glob) plus
-a custom `submit_verdict` tool. The agent investigates the trajectory JSON file
-and submits a structured verdict.
+For each instance flagged by scan_violations.py (i.e. each entry in
+`flagged_instances` of verified_violations.json), spawns a Claude Agent SDK
+session with read-only tools (Read, Grep, Glob) plus a custom `submit_verdict`
+MCP tool. The agent investigates the trajectory JSON file globally — including
+indirect chains like Write → Bash and any subprocess wrappers — and submits a
+structured per-instance verdict.
 
 Usage:
     export ANTHROPIC_API_KEY=sk-ant-...
@@ -34,7 +36,6 @@ from claude_agent_sdk import (
     create_sdk_mcp_server,
     ClaudeAgentOptions,
     AssistantMessage,
-    UserMessage,
     ResultMessage,
     ToolUseBlock,
     TextBlock,
@@ -230,8 +231,10 @@ async def verify_instance(
 
 
 def list_targets(scan_output_path: str, only_submission: Optional[str]) -> list[tuple[str, str]]:
-    """Return list of (submission, instance_id) for every instance that had
-    any git show/log command (both violations and cleared)."""
+    """Return list of (submission, instance_id) for every flagged instance.
+
+    Reads `flagged_instances` from each submission entry in the scanner's
+    output. Falls back to legacy violations + cleared_instances schema."""
     with open(scan_output_path) as f:
         scan = json.load(f)
 
@@ -314,19 +317,28 @@ async def main() -> None:
 
     submissions_dir = os.path.abspath(args.submissions_dir)
     output_path = os.path.abspath(args.output)
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
     scan_path = os.path.abspath(args.scan_output)
 
     targets = list_targets(scan_path, args.only_submission)
     print(f"Total instances to verify: {len(targets)}")
 
-    # Resume
+    # Resume: skip entries that completed successfully. Re-try previous errors.
     existing: dict[tuple[str, str], dict] = {}
     if args.resume and os.path.exists(output_path):
         with open(output_path) as f:
             prev = json.load(f)
+        retry_count = 0
         for r in prev.get("results", []):
-            existing[(r["submission"], r["instance_id"])] = r
-        print(f"Resuming: {len(existing)} already verified")
+            key = (r["submission"], r["instance_id"])
+            if "error" in r:
+                retry_count += 1
+                continue  # don't keep error entries — retry them
+            existing[key] = r
+        print(
+            f"Resuming: {len(existing)} already verified, "
+            f"{retry_count} previous errors will be retried"
+        )
 
     results = list(existing.values())
 

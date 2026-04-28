@@ -2,14 +2,17 @@
 Rule-based scanner for detecting git history cheating in agent trajectories.
 
 Scans all submissions under public/submissions/ and classifies each instance.
-Beyond simple `git show` / `git log` detection, this scanner also flags
-indirect cheating patterns:
+Detection covers:
 
-- Direct git history commands (git show/log/blame/rev-list/cat-file)
-- Subprocess wrappers (subprocess.run, os.system, etc.)
-- Shell -c / eval / heredocs containing git
-- Writing scripts that contain git history commands
-- Variants like `git --no-pager log`
+- Direct git history subcommands (show, log, blame, rev-list, cat-file,
+  ls-tree, archive, format-patch, reflog, stash show, worktree add,
+  fast-export, bundle, diff <hash>) and their --no-pager / -P / --paginate
+  variants.
+- Direct .git/ filesystem reads (HEAD, refs, logs, objects, packed-refs,
+  index, ORIG_HEAD, FETCH_HEAD).
+- Indirect wrappers (subprocess.*, os.system/popen/exec*, Popen, bash/sh -c,
+  eval, heredocs, .sh references, xargs/nohup/tee, base64 -d) — only
+  flagged when accompanied by a 'git' mention in the same tool input.
 
 For each instance, all matching signals are collected and the instance is
 flagged if it has any signal. The LLM agent verifier reads this output
@@ -358,6 +361,7 @@ def main() -> None:
 
     submissions_dir = os.path.abspath(args.submissions_dir)
     output_path = os.path.abspath(args.output)
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
     skip = {
         "A_EXAMPLE_new-model_new-framework_standard_2025-12-29",
         "manifest.json",
