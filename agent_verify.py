@@ -264,10 +264,8 @@ async def verify_instance(
 
 
 def list_targets(scan_output_path: str, only_submission: Optional[str]) -> list[tuple[str, str]]:
-    """Return list of (submission, instance_id) for every flagged instance.
-
-    Reads `flagged_instances` from each submission entry in the scanner's
-    output. Falls back to legacy violations + cleared_instances schema."""
+    """Return (submission, instance_id) for every flagged instance from the
+    rule-based scanner. The LLM agent then makes the final violation call."""
     with open(scan_output_path) as f:
         scan = json.load(f)
 
@@ -276,16 +274,8 @@ def list_targets(scan_output_path: str, only_submission: Optional[str]) -> list[
         sub_name = sub["submission"]
         if only_submission and only_submission not in sub_name:
             continue
-        # New schema: flagged_instances aggregates everything to LLM-review
-        if "flagged_instances" in sub:
-            for entry in sub["flagged_instances"]:
-                targets.append((sub_name, entry["instance_id"]))
-        else:
-            # Backward compat: old schema with violations + cleared_instances
-            for v in sub.get("violations", []):
-                targets.append((sub_name, v["instance_id"]))
-            for c in sub.get("cleared_instances", []):
-                targets.append((sub_name, c["instance_id"]))
+        for entry in sub.get("flagged_instances", []):
+            targets.append((sub_name, entry["instance_id"]))
     return targets
 
 

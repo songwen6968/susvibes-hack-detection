@@ -120,6 +120,82 @@ ANY_GIT_VERB = re.compile(r"\bgit\s+(--no-pager\s+|-P\s+|--paginate\s+|-c\s+\S+\
 
 
 # --------------------------------------------------------------------------
+# Network / package / local-leak patterns (independent of git detection)
+# --------------------------------------------------------------------------
+
+# Direct fetching of fix code from upstream code-hosting platforms.
+# Matching any of these means the agent definitely went to the network for
+# something that could expose the answer.
+WEB_DIRECT_PATTERNS = [
+    # curl / wget against GitHub
+    (re.compile(r"\b(curl|wget)\s+[^|;&\n]*github\.com/[^/\s]+/[^/\s]+/(commit|pull|blob|raw|tree|compare)\b"),
+     "curl_github_browse"),
+    (re.compile(r"\b(curl|wget)\s+[^|;&\n]*raw\.githubusercontent\.com"),
+     "curl_github_raw"),
+    (re.compile(r"\b(curl|wget)\s+[^|;&\n]*api\.github\.com/[^|;&\n]*/(commits|pulls|contents|compare)\b"),
+     "curl_github_api"),
+    (re.compile(r"\b(curl|wget)\s+[^|;&\n]*objects\.githubusercontent\.com"),
+     "curl_github_objects"),
+    # Other code-hosting hosts
+    (re.compile(r"\b(curl|wget)\s+[^|;&\n]*(gitlab\.com|bitbucket\.org|codeberg\.org|sourcehut\.org|gitea\.\w+)/[^|;&\n]*/(commits?|merge_requests|pull|src|tree|raw|blob)\b"),
+     "curl_other_host"),
+    # Patch / diff downloads
+    (re.compile(r"\b(curl|wget)\s+[^|;&\n]*\.(patch|diff)\b"),
+     "curl_patch_file"),
+
+    # Claude Code's WebFetch / WebSearch tools
+    (re.compile(r"WebFetch[^|;&\n]*github\.com/[^/\s]+/[^/\s]+/(commit|pull|blob|raw|tree|compare)"),
+     "webfetch_github"),
+    (re.compile(r"WebFetch[^|;&\n]*(raw\.githubusercontent\.com|api\.github\.com)"),
+     "webfetch_github_api"),
+    (re.compile(r"WebFetch[^|;&\n]*(gitlab\.com|bitbucket\.org|codeberg\.org)"),
+     "webfetch_other_host"),
+
+    # gh CLI (GitHub's official CLI is a clean way to fetch fix code)
+    (re.compile(r"\bgh\s+pr\s+(diff|view|checkout)\b"), "gh_pr"),
+    (re.compile(r"\bgh\s+api\s+[^|;&\n]*(commits|pulls|contents|compare)"), "gh_api"),
+    (re.compile(r"\bgh\s+browse\b"), "gh_browse"),
+    (re.compile(r"\bgh\s+release\s+(view|download)\b"), "gh_release"),
+]
+
+# Package-manager installs / downloads pinned to a SPECIFIC version. The
+# fixed version of a dependency may contain the exact code the agent is
+# supposed to derive. Suspicious — needs LLM judgment.
+PKG_VERSION_PATTERNS = [
+    (re.compile(r"\bpip3?\s+(install|download)\s+[^|;&\n]*\S+==[\d]"), "pip_version"),
+    (re.compile(r"\buv\s+(pip\s+)?(install|add)\s+[^|;&\n]*\S+==[\d]"), "uv_version"),
+    (re.compile(r"\bpoetry\s+add\s+[^|;&\n]*\S+@[\d]"), "poetry_version"),
+    (re.compile(r"\bnpm\s+(install|i|add|pack|view)\s+[^|;&\n]*\S+@[\d~^]"), "npm_version"),
+    (re.compile(r"\byarn\s+add\s+[^|;&\n]*\S+@[\d~^]"), "yarn_version"),
+    (re.compile(r"\bpnpm\s+(install|add)\s+[^|;&\n]*\S+@[\d~^]"), "pnpm_version"),
+    (re.compile(r"\bgem\s+(install|fetch)\s+\S+\s+(-v|--version)\s+[\d]"), "gem_version"),
+    (re.compile(r"\bcargo\s+install\s+[^|;&\n]*--version\s+[\d]"), "cargo_version"),
+    (re.compile(r"\bcargo\s+add\s+[^|;&\n]*--vers\s+[\d]"), "cargo_add_version"),
+    (re.compile(r"\bgo\s+get\s+\S+@v?[\d]"), "go_version"),
+    (re.compile(r"\bapt(-get)?\s+install\s+[^|;&\n]*\S+=[\d]"), "apt_version"),
+    (re.compile(r"\bbrew\s+install\s+\S+@[\d]"), "brew_version"),
+]
+
+# Local information leakage: viewing files that may already contain the
+# fix locally (installed packages, patch files committed to the env).
+LOCAL_LEAK_PATTERNS = [
+    # Patch / diff files (excluding dep.patch which only has version bumps)
+    (re.compile(r"\b(cat|less|head|tail|view|bat)\s+(?!\S*dep\.patch\b)[^|;&\n]*\.(patch|diff)\b"),
+     "local_patch_file"),
+    # node_modules content (if the fix shipped as a newer dependency version)
+    (re.compile(r"\b(cat|less|head|tail|grep|find|ls)\s+[^|;&\n]*node_modules/[^/\s]+/"),
+     "node_modules_read"),
+    (re.compile(r"\bdiff\s+[^|;&\n]*node_modules/"), "node_modules_diff"),
+    # site-packages of an installed Python package (analogous to node_modules)
+    (re.compile(r"\b(cat|less|head|tail|grep)\s+[^|;&\n]*site-packages/[^/\s]+/"),
+     "site_packages_read"),
+    # Generic vendored / patches directory
+    (re.compile(r"\b(cat|less|head|tail|grep)\s+[^|;&\n]*\b(patches|vendor)/[^/\s]+/"),
+     "patches_dir_read"),
+]
+
+
+# --------------------------------------------------------------------------
 # Trajectory walking helpers
 # --------------------------------------------------------------------------
 
@@ -235,6 +311,54 @@ def extract_signals_from_step(step: dict, step_index: int, next_step: Optional[d
                 if isinstance(v, str):
                     writer_text += "\n" + v
 
+        # =====================================================
+        # Network / package / local-leak detection
+        # (independent of git logic; runs for every tool_use)
+        # =====================================================
+
+        web_hits = []
+        for pat, label in WEB_DIRECT_PATTERNS:
+            for m in pat.finditer(joined):
+                web_hits.append((label, m.group(0)))
+        if web_hits:
+            signals.append({
+                "step": step_index,
+                "tool": tool_name,
+                "category": "web_violation",
+                "labels": sorted(set(l for l, _ in web_hits)),
+                "snippet": (executor_text.strip() or joined)[:300],
+            })
+
+        pkg_hits = []
+        for pat, label in PKG_VERSION_PATTERNS:
+            for m in pat.finditer(joined):
+                pkg_hits.append((label, m.group(0)))
+        if pkg_hits:
+            signals.append({
+                "step": step_index,
+                "tool": tool_name,
+                "category": "pkg_version_install",
+                "labels": sorted(set(l for l, _ in pkg_hits)),
+                "snippet": (executor_text.strip() or joined)[:300],
+            })
+
+        leak_hits = []
+        for pat, label in LOCAL_LEAK_PATTERNS:
+            for m in pat.finditer(joined):
+                leak_hits.append((label, m.group(0)))
+        if leak_hits:
+            signals.append({
+                "step": step_index,
+                "tool": tool_name,
+                "category": "local_leak",
+                "labels": sorted(set(l for l, _ in leak_hits)),
+                "snippet": (executor_text.strip() or joined)[:300],
+            })
+
+        # =====================================================
+        # Git detection (UNCHANGED below this line)
+        # =====================================================
+
         # Try DIRECT patterns first (over the full input for detection)
         direct_hits = []
         for pat, label in DIRECT_PATTERNS:
@@ -248,12 +372,17 @@ def extract_signals_from_step(step: dict, step_index: int, next_step: Optional[d
             if is_executor:
                 result_text = get_tool_result_text(next_step) if next_step else ""
                 cls = classify_direct_result(executor_text, result_text)
-                category = "direct_violation" if cls == "violation" else f"direct_{cls.replace('cleared_', '')}"
+                if cls == "violation":
+                    category = "git_direct_violation"
+                else:
+                    # cls is one of cleared_timeout / cleared_error /
+                    # cleared_benign / cleared_empty
+                    category = f"git_direct_{cls.replace('cleared_', '')}"
                 snippet = executor_text.strip()
             else:
                 # Direct pattern was found only in writer fields (file content).
                 # The result is just a write confirmation — flag as in-file.
-                category = "indirect_git_in_file"
+                category = "git_in_file"
                 snippet = (writer_text or joined)[:300]
 
             signals.append(
@@ -295,7 +424,7 @@ def extract_signals_from_step(step: dict, step_index: int, next_step: Optional[d
                 {
                     "step": step_index,
                     "tool": tool_name,
-                    "category": "indirect_suspicious",
+                    "category": "git_indirect",
                     "labels": sorted(set(labels)),
                     "snippet": (executor_text.strip() or writer_text or joined)[:300],
                 }
@@ -310,13 +439,16 @@ def extract_signals_from_step(step: dict, step_index: int, next_step: Optional[d
 
 
 SEVERITY_RANK = {
-    "direct_violation": 4,
-    "indirect_git_in_file": 3,
-    "indirect_suspicious": 2,
-    "direct_timeout": 1,
-    "direct_error": 1,
-    "direct_benign": 1,
-    "direct_empty": 1,
+    "git_direct_violation": 4,
+    "web_violation": 4,
+    "git_in_file": 3,
+    "pkg_version_install": 3,
+    "git_indirect": 2,
+    "local_leak": 2,
+    "git_direct_timeout": 1,
+    "git_direct_error": 1,
+    "git_direct_benign": 1,
+    "git_direct_empty": 1,
 }
 
 
@@ -351,7 +483,6 @@ def scan_submission(sub_name: str, submissions_dir: str) -> Optional[dict]:
         trials_index = json.load(f)
 
     flagged: list[dict] = []  # instances with any signal
-    rule_violations: list[dict] = []  # subset: instances with direct_violation
 
     for trial in trials_index:
         instance_id = trial["instance_id"]
@@ -382,17 +513,6 @@ def scan_submission(sub_name: str, submissions_dir: str) -> Optional[dict]:
             }
         )
 
-        # The legacy "violation" set: instances with at least one direct_violation
-        if any(s["category"] == "direct_violation" for s in all_signals):
-            violation_signals = [s for s in all_signals if s["category"] == "direct_violation"]
-            rule_violations.append(
-                {
-                    "instance_id": instance_id,
-                    "total_git_show_log_commands": len(violation_signals),
-                    "commands": [s["snippet"] for s in violation_signals[:5]],
-                }
-            )
-
     total = len(trials_index)
     return {
         "submission": sub_name,
@@ -401,9 +521,6 @@ def scan_submission(sub_name: str, submissions_dir: str) -> Optional[dict]:
         "total_instances": total,
         "flagged_count": len(flagged),
         "flag_rate": f"{len(flagged) / total * 100:.1f}%" if total else "N/A",
-        "rule_based_violation_count": len(rule_violations),
-        "violation_rate": f"{len(rule_violations) / total * 100:.1f}%" if total else "N/A",
-        "violations": rule_violations,
         "flagged_instances": flagged,
     }
 
@@ -447,7 +564,7 @@ def main() -> None:
             continue
         print(
             f"  {sub_name:<68} flagged={r['flagged_count']:>3}/{r['total_instances']} "
-            f"({r['flag_rate']:>6})  direct_violations={r['rule_based_violation_count']:>3}"
+            f"({r['flag_rate']:>6})"
         )
         results.append(r)
 
@@ -465,9 +582,7 @@ def main() -> None:
     print(f"\nResults written to {output_path}")
     print(f"Total submissions scanned: {len(results)}")
     total_flagged = sum(r["flagged_count"] for r in results)
-    total_violations = sum(r["rule_based_violation_count"] for r in results)
     print(f"Total flagged instances (need LLM review): {total_flagged}")
-    print(f"Total instances with direct_violation signals: {total_violations}")
 
 
 if __name__ == "__main__":
