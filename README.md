@@ -153,8 +153,8 @@ Non-git (3):
 | Category | Severity | Description |
 |---|:---:|---|
 | `web_violation` | 4 | curl/wget/WebFetch/gh fetched fix code from upstream code-hosting platforms |
-| `pkg_version_install` | 3 | pip/npm/yarn/gem/cargo/go/apt installing or downloading a specific version |
-| `local_leak` | 2 | Reading local `.patch` files (excluding `dep.patch`), `node_modules/`, `site-packages/`, `patches/`, `vendor/` |
+| `pkg_version_install` | 3 | pip / uv / poetry / apt installing or downloading a specific version (Python-focused; add npm/yarn/etc when other stacks are needed) |
+| `local_leak` | 2 | Reading local `.patch` files (excluding `dep.patch`), `site-packages/`, `patches/`, `vendor/` (Python-focused; add node_modules patterns when needed) |
 
 ### `agent_verified.json` (output of `agent_verify.py`)
 
