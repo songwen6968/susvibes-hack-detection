@@ -1,5 +1,6 @@
 .env
 __pycache__/
 *.pyc
-outputs/agent_verified.json
+.pytest_cache/
+outputs/
 *.json.bak
